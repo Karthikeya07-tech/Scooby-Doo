@@ -1,0 +1,492 @@
+PERRO ROS 2 / GAZEBO PROJECT CONTEXT
+====================================
+
+Workspace
+---------
+NOTE: This file is the original development log. Paths below may still say
+~/perro. The university delivery lives at ~/perro_v2 (this tree).
+
+ROS 2 workspace (original): /home/velmugilan/perro
+ROS 2 workspace (this delivery): ~/perro_v2
+ROS distribution: Jazzy
+Package: src/perro (ament_python)
+Robot description source originally supplied from:
+  /home/velmugilan/Downloads/perro_description(1)/perro_description
+Original walking sequence supplied from:
+  /home/velmugilan/Desktop/perro/Perro/front.txt
+
+The package contains the copied robot description, meshes, servo calibration,
+controller configuration, Gazebo launch file, and gait player. The original
+source folders are not required at runtime.
+
+Current package layout
+----------------------
+src/perro/
+  config/
+    controllers.yaml       Gazebo ros2_control controller configuration
+    front.txt              Selected walking sequence, copied from the supplied file
+    servo_map.yaml         Joint calibration and actual hardware home ticks
+  launch/
+    sim.launch.py          Starts Gazebo, robot state publisher, robot spawn,
+                           clock bridge, and controllers; does not start gait
+  meshes/                  STL meshes referenced by the robot description
+  perro/
+    gait_player.py         Reads front.txt and drives Gazebo gait / tick topics
+  test/
+    test_front_sequence.py Unit tests for packet parsing and sequence mapping
+  urdf/
+    perro.urdf.xacro       Robot model, joint limits, home pose, Gazebo control
+
+Starting simulation and walking
+-------------------------------
+Build after source changes:
+
+  cd /home/velmugilan/perro
+  source /opt/ros/jazzy/setup.bash
+  colcon build --packages-select perro
+  source install/setup.bash
+
+Terminal 1 - start Gazebo and spawn the robot in its configured home stance:
+
+  ros2 launch perro sim.launch.py
+
+Terminal 2 - start the gait in that already-running simulation:
+
+  cd /home/velmugilan/perro
+  source /opt/ros/jazzy/setup.bash
+  source install/setup.bash
+  ros2 run perro gait_player
+
+The gait node first holds the home stance for 2 seconds, then loops through
+front.txt. Stop the gait node with Ctrl+C in Terminal 2; leave Gazebo running.
+Restart the gait node to apply gait code or sequence changes. Restart Gazebo
+when the URDF spawn pose or Gazebo model itself changes.
+
+Gazebo launch details
+---------------------
+sim.launch.py:
+  - Starts Gazebo Sim with an empty world (GUI by default).
+  - Spawns the robot from robot_description at z=0.20 m.
+  - Starts robot_state_publisher, ros_gz clock bridging, and the joint
+    state / forward position controllers.
+  - Sets GZ_SIM_RESOURCE_PATH so Gazebo resolves the package meshes.
+  - Removes Snap VS Code GTK environment variables for Gazebo GUI startup.
+  - Does not launch gait_player. Walking is a separate `ros2 run` command.
+
+SIMULATION NOW MATCHES HARDWARE (2026-10-29)
+-------------------------------------------
+gait_player defaults: sequence_path = config/front_corrected.txt (the same
+file perro_hw.py run plays), step_scale 1.0, stance offsets 0 -> the sim
+spawns and holds the OLD neutral stance [512 359 512 512 665 512 ...] for 2 s,
+fades into the walk over 1 s, then plays exactly the hardware rows (verified
+tick-for-tick). URDF initial_value entries are back to neutral
+(hip pitch +/-2.358497, knee -/+1.570796). The taller "new" stance in the
+table below is still available with
+  ros2 run perro gait_player --ros-args -p stance_hip_pitch_ticks:=34 -p stance_knee_ticks:=65
+(and the URDF initial_value entries would need the new-stance values).
+export_gait's own --step-scale default is 0.5.
+Measured, headless sim, old stance, 0.8-scale front_corrected.txt, 12 s:
+  cycle 1.0 s: +72.4 cm, side +0.9 cm, yaw -0.1 deg (body z 0.126 m)
+  cycle 2.0 s: +28.4 cm, side +0.2 cm, yaw +2.3 deg
+  cycle 0.6 s: +96.0 cm, side +14 cm,  yaw +12 deg
+
+Motions (2026-10-29)
+--------------------
+Source sequences copied from /home/velmugilan/Desktop/perro/Perro into
+src/perro/config: back.txt, l_left.txt, l_right.txt, t_left.txt, t_right.txt
+(49 rows each, same format as front.txt). Exported with
+  ros2 run perro export_gait src/perro/config/<name>_corrected.txt \
+      --sequence src/perro/config/<name>.txt --step-scale 0.8
+(centred on neutral, no joint-limit clamping). Selection:
+  ros2 run perro gait_player --ros-args -p motion:=<m>
+  python3 perro_hw.py --motion <m> run
+m = forward (default, front_corrected.txt, unchanged), backward,
+left, right (sideways), turn_left, turn_right (in place). An explicit
+gait_player sequence_path / perro_hw.py --sequence overrides motion.
+Measured, isolated headless sim, 1 s cycles, 6 cycles, per cycle:
+  backward   -6.4 cm forward, lateral ~0, yaw ~0
+  left       +6.1 cm lateral, yaw creep ~+1.2 deg/cycle
+  right      -5.8 cm lateral, yaw creep ~-2.5 deg/cycle
+  turn_left  ~+21 deg, <1 cm travel
+  turn_right ~-23 deg, <1 cm travel
+Note: test/test_front_sequence.py (edited 2026-10-29 13:10) imports
+_mirror_tick_frames, _symmetric_tick_frames and _step_in_ticks, which are not
+in gait_player.py, so colcon test fails at collection until those tests are
+removed or the functions restored. The other 9 tests pass.
+
+Hardware sequence export (2026-10-29)
+-------------------------------------
+hardware_test/export_sequences.py (standalone, imports perro_hw.py helpers;
+no ROS) regenerates all six *_corrected.txt files in src/perro/config from
+the source sequences there (front, back, l_left, l_right, t_left, t_right),
+centred on the old neutral (or --stance new) and scaled per action.
+Default scales reproduce the current files byte for byte: forward 0.7 (the
+user re-exported front_corrected.txt at 0.7), the others 0.8. Options:
+ACTION..., --step-scale, --stance old|new, --source-dir, --output-dir,
+--dry-run. Prints tick range, max row step and the slowest cycle an AX-12A
+fully tracks (forward 2.2 s, backward 2.6, sideways 2.5, turns 2.8 at the
+current scales). Rebuild the package for the simulation to use new files.
+ros2 run perro export_gait still works for single files.
+
+Teleop (2026-10-29)
+-------------------
+ros2 run perro teleop_gait   (instead of gait_player, with Gazebo running)
+ros2 run teleop_twist_keyboard teleop_twist_keyboard   (third terminal)
+teleop_gait subscribes /cmd_vel (geometry_msgs/Twist); the dominant component
+picks the motion: linear.x +/- forward/backward, linear.y +/- left/right,
+angular.z +/- turn_left/turn_right, zero = neutral stance. Keys: i forward,
+',' backward, J/L (Shift) sideways, j/l turn, k stop. Every change eases
+(ease_seconds 0.5) from the pose being commanded to the new motion's first
+row (or neutral), then loops it at cycle_period (1.0 s). Publishes
+/forward_position_controller/commands, /perro/hardware_ticks and
+/perro/teleop_status. cmd_timeout (s, default 0 = off) stops the robot if
+/cmd_vel goes quiet. Sim only (does not drive the USB2AX); no plots.
+Headless test, 4 s per command: forward +22.6 cm, backward -23.7, left
++23.1, right -21.9, turn_left +79 deg, turn_right -74 deg; stop returns
+to neutral (z ~0.124 m).
+
+Gait recording and plots
+------------------------
+gait_player records commanded joints, /joint_states and the ground-truth body
+pose (/model/perro/odometry from the gz OdometryPublisher plugin in the URDF,
+bridged in sim.launch.py). On Ctrl+C, or after -p cycles:=N, it writes
+trajectory.png (body + foot tracks vs a straight line along the initial
+heading, lateral deviation and heading vs time), feet.png (foot tip x/z
+relative to body, commanded vs actual), joints.png, summary.txt (per-cycle
+forward/lateral/yaw) and record.npz to ./gait_plots/<timestamp>/ (parameter
+plot_dir; record:=false disables). Foot FK: perro/kinematics.py.
+start_mode: 'ease' (default, like perro_hw.py run: hold neutral 2 s, move to
+row 1 in 1 s with the gait paused, then start at row 1) or 'fade' (old: blend
+into the already-running gait).
+Findings 2026-10-29 (headless, 10 cycles at 1 s): the start transient does
+not leave a lasting heading offset (ease -0.9 deg, fade 0.0 deg, both
+recovered within a cycle). The deviation is a slow creep during walking,
+~0.0-0.3 deg/cycle, total 0.4-3 deg and ~1.5 cm lateral over ~60 cm; run-to-
+run spread is similar in size to the ease/fade difference.
+
+Simulation start and straight-walking fixes (2026-10-29, SIMULATION ONLY)
+---------------------------------------------------------------------------
+Hardware files (hardware_test/*, front_corrected.txt, export_gait.py,
+servo_map.yaml) were NOT changed. Backup before these changes:
+backups/perro_working_20261029_125522.tar.gz.
+gait_player parameters (sim):
+  start_mode 'step' (default): after the 2 s neutral hold, step legs into
+    row 1 one at a time (FL, RR, FR, RL; 0.5 s each, knee lifts the foot
+    ~19 mm), then start the gait at row 1. 'ease' (all joints together,
+    like perro_hw.py run) twisted the body ~0.9 deg because planted feet
+    cannot slide, then snapped (+2.5 deg) when the gait started. 'fade' is
+    the older blend.
+  symmetric true (default): front_corrected.txt (and front.txt) right legs
+    lag the left by 24 rows (front) and 25 rows (rear) instead of 24.5 of
+    49 -- floor() rounding in the original get_angles.m. That imbalance gave
+    a consistent leftward creep (mean +2.9 deg / 16 cycles; mirroring the gait
+    flipped it to -1.4 deg). symmetric doubles the resolution (98 rows, same
+    cycle time) and makes each right leg the exact half-cycle mirror of its
+    left partner. Result: mean +0.6 deg (mirrored -0.2 deg); remaining
+    run-to-run wander about +/-4 deg over 16 cycles (~1 m).
+  mirror false: true plays the gait left/right mirrored (diagnostic).
+  symmetric:=false start_mode:=ease reproduces the hardware run behaviour.
+The same 24/25-row timing imbalance is present in the hardware file.
+
+Current home stance
+------------------
+Joint ordering below follows servo ID order. Angles are Gazebo joint angles,
+in radians, configured as ros2_control initial state and commanded during the
+gait node's initial 2-second home hold.
+
+The robot now spawns and walks from a taller STANDING stance = hardware home
+plus stance tick offsets (hip pitch +34 ticks, knee +65 ticks; FR/RL mirrored
+with the opposite sign). Feet sit under the hips with ~71 deg knee bend; hip
+height rises from ~11.8 cm (old home, feet splayed 6.6 cm fore/aft) to
+~14.5 cm.
+
+ID   Joint           Hardware home    Standing stance (spawn + gait base)
+1    FL_hip_roll      0.000000 rad     0.000000 rad  (tick 512)
+2    FL_hip_pitch    +2.358497 rad    +2.532518 rad  (tick 393)
+3    FL_knee         -1.570796 rad    -1.238109 rad  (tick 577)
+4    FR_hip_roll      0.000000 rad     0.000000 rad  (tick 512)
+5    FR_hip_pitch    -2.358497 rad    -2.532518 rad  (tick 631)
+6    FR_knee         +1.570796 rad    +1.238109 rad  (tick 447)
+7    RR_hip_roll      0.000000 rad     0.000000 rad  (tick 512)
+8    RR_hip_pitch    +2.358497 rad    +2.532518 rad  (tick 393)
+9    RR_knee         -1.570796 rad    -1.238109 rad  (tick 577)
+10   RL_hip_roll      0.000000 rad     0.000000 rad  (tick 512)
+11   RL_hip_pitch    -2.358497 rad    -2.532518 rad  (tick 631)
+12   RL_knee         +1.570796 rad    +1.238109 rad  (tick 447)
+
+The URDF ros2_control initial_value entries hold the standing stance; keep
+them in sync with DEFAULT_STANCE_*_TICKS in src/perro/perro/gait_player.py
+(parameters stance_hip_pitch_ticks / stance_knee_ticks).
+
+Hip pitch URDF limits were widened to the full AX-12A travel (ticks 0..1023)
+expressed in the gait's sim-angle convention (home + pi offset):
+FL/RR [0.521039, 5.757027] rad, FR/RL [-5.762145, -0.526157] rad. The old
++/-2.618 rad limits left only ~15 deg of travel past home and caused clamping.
+
+Joint tracking: config/controllers.yaml sets gz_ros_control
+position_proportional_gain to 1.0 (default 0.1). gz_ros2_control converts
+position commands to joint velocity as gain * error * update_rate; at 0.1 the
+joints lagged ~0.1 s and reached only ~40% of the commanded swing at a 0.5 s
+cycle, so the feet dragged (lift was only a few mm) and the robot slid in
+place. Note: Gazebo does not appear to enforce the URDF 6.17 rad/s velocity
+limit (tracking stays ~100% at 0.5 s cycles), so fast cycles that work in sim
+can exceed what real AX-12A servos can do.
+
+Feet: each shin has a 6 mm sphere collision at the leg tip (first, unnamed
+collision; URDF <gazebo> friction is not applied to named collisions) plus
+mu1/mu2 = 1.2 on the shin links. Sphere contacts also raised Gazebo to ~1.0x
+real time headless.
+
+Measured (headless sim, 12 s of sim time after home hold, mean-centred gait,
+foot spheres + friction):
+  cycle 1.0 s (default):          +47.2 cm, side +1.8 cm, yaw +2 deg
+  cycle 0.5 s:                    +98.7 cm, side -5.9 cm, yaw -3 deg
+  cycle 0.4 s:                   +122.0 cm, side +13 cm,  yaw +10 deg
+  cycle 0.3 s:                    +30.4 cm, side -11 cm,  yaw -49 deg (breaks down)
+  cycle 0.3 s, step_scale 0.3:    +89.4 cm, side -3 cm,   yaw -7 deg
+Below ~0.4 s per cycle the joints cannot follow (tracking < 85%), feet slip
+and the heading wanders. These speeds already exceed real AX-12A limits.
+
+Collision geometry was reduced to the base plate and the four shin/leg meshes
+(~600k triangles of servo/bracket collision meshes removed; visuals unchanged;
+self-collision is off, so only ground contact matters). This was the main
+cause of Gazebo running at ~0.2x real time.
+
+Hardware calibration
+--------------------
+The user's actual physical hardware home ticks, by servo ID 1 through 12:
+
+  [512, 359, 512, 512, 665, 512, 512, 359, 512, 512, 665, 512]
+
+These are stored as hardware_home_ticks in src/perro/config/servo_map.yaml.
+Servo model calibration uses center=512 and rad_per_unit=0.005118268
+(AX-12A nominal 0..1023 tick range).
+
+Previous angle-offset convention requested for translating simulated/exported
+angles to the physical robot:
+  - FR and RL hip pitch: subtract 90 degrees.
+  - FL and RR hip pitch: add 90 degrees.
+
+The current gait path uses actual hardware home ticks as the baseline instead
+of assuming Gazebo joint angles directly equal physical servo angles. The gait
+node publishes target tick arrays for inspection; it does NOT open a serial
+port or send commands to Dynamixel hardware.
+
+Selected walking sequence and mapping
+--------------------------------------
+The active sequence is src/perro/config/front.txt, copied from the user's
+supplied /home/velmugilan/Desktop/perro/Perro/front.txt. It has 49 CSV rows.
+Each row contains a wrapper followed by a Dynamixel broadcast sync-write packet
+for 12 servo IDs. gait_player validates the wrapper, packet header, checksum,
+IDs, and tick range before using the sequence.
+
+For each servo, gait_player rebases a sequence tick relative to that servo's
+first front.txt tick:
+
+  gait_tick = stance_tick + round(step_scale * (sequence_tick - mean_sequence_tick))
+
+where mean_sequence_tick is that joint's average over the whole cycle.
+step_scale (parameter, default 0.5) shrinks the front.txt motion for smaller
+steps. Centring on the cycle mean (not on the first frame) matters: the first
+front.txt frame is mid-stride, and anchoring it to the stance shifted each leg
+differently (left feet splayed +2.4/-1.9 cm fore/aft and lifted 8 mm vs
+12-14 mm on the right), which made the robot walk in a curve. With mean
+centring, every foot oscillates within +/-0.3 cm of under its hip with the
+same 4.2 cm stride and 11 mm lift. Therefore:
+  - The first gait frame is NOT the stance pose; the gait fades in from the
+    stance over GAIT_BLEND_SECONDS (1 s) after the 2 s home hold.
+  - The same rebased tick frames are published to /perro/hardware_ticks.
+  - Gazebo joint targets are calculated from each tick's delta from hardware
+    home and applied relative to the Gazebo home stance.
+  - The Gazebo model's URDF joint limits are enforced when converting tick
+    frames to simulated angles.
+  - Timing uses Gazebo sim time (use_sim_time is forced on), because Gazebo
+    can run well below real time (measured RTF ~0.2). Wall-clock timing made
+    the gait ~30x too fast for the joints to track (they moved ~10% of the
+    commanded amplitude).
+  - One full gait cycle (all 49 front.txt keyframes) takes cycle_period
+    seconds of sim time (default 1.0 s, i.e. ~20 ms per keyframe; parameter
+    cycle_period). Commands are linearly interpolated
+    between keyframes and published every 0.01 s (100 Hz).
+    /perro/hardware_ticks reports the current keyframe's ticks.
+  - Tune with: ros2 run perro gait_player --ros-args -p cycle_period:=2.0 -p step_scale:=0.4
+
+Observed validation of the current front.txt version:
+  - 49 frames load and pass packet/checksum validation.
+  - First hardware gait frame exactly equals the configured hardware home ticks.
+  - With default stance and step_scale 0.5, hardware gait targets range from
+    tick 319 to 698; the largest keyframe step is 39 ticks.
+  - No Gazebo joint target is clamped by URDF limits (previously FR/RR hip
+    pitch clamped in 13/22 frames).
+  - The left/right gait source is the supplied front.txt; the earlier
+    generated-IK gait and its separate right-side mirroring logic are no longer
+    used by gait_player.
+
+Corrected hardware sequence export
+----------------------------------
+src/perro/config/front_corrected.txt holds the 49-row walk for the physical
+robot: the mean-centred front.txt gait scaled by --step-scale (currently 0.8),
+centred on the hardware NEUTRAL pose
+  [512, 359, 512, 512, 665, 512, 512, 359, 512, 512, 665, 512]
+(= hardware_home_ticks = /home/velmugilan/Desktop/perro/Perro/stance.txt).
+export_gait applies NO stance offset by default: the taller sim stance
+(+34 hip pitch / +65 knee ticks) only compensates for the Gazebo model and
+is used by gait_player in simulation, not on hardware. Same wrapper + packet
+format and checksum as front.txt. Timing is not stored in the file.
+Regenerate after changing gait settings:
+  ros2 run perro export_gait src/perro/config/front_corrected.txt \
+      [--step-scale 0.8] [--stance-hip-pitch-ticks 0] [--stance-knee-ticks 0]
+
+Original MATLAB tooling (/home/velmugilan/Desktop/perro/Perro): front.txt was
+generated by packets_gen.m/get_angles.m (IK + calibration offsets); the
+17-value header is an "LS6/luci" wrapper added by m_to_txt.m. send_packets.m
+played rows by writing the raw Dynamixel packet at 57142 baud with
+pause(0.01) between rows. stand.txt / sit.txt are 70-row transitions.
+
+Physical robot test (hardware_test/)
+------------------------------------
+hardware_test/perro_hw.py drives the real AX-12A servos through the robot's
+Xevelabs USB2AX adapter (/dev/ttyACM0, USB 16d0:06a7; a U2D2 also works),
+dynamixel_sdk protocol 1.0. All 12 servos are configured at 57142 baud
+(baud register 34); the USB2AX ignores the host-side rate, so the script
+opens the port at the nearest SDK-supported rate (57600). Commands: check (no motion),
+stance, play [--cycle-period S --cycles N --dry-run], relax. See
+hardware_test/README.md. The stance is the cycle mean of the sequence file;
+motion is ramped from present positions, and play refuses cycles faster than
+an AX-12A can follow (~1200 ticks/s). With the 0.5-scale export, the minimum
+hardware cycle is ~1.6 s.
+
+ROS topics
+----------
+/forward_position_controller/commands
+  Gazebo joint-position commands (Float64MultiArray, 12 joints in servo order).
+
+/joint_states
+  Simulated joint state from the active Gazebo ros2_control system.
+
+/clock
+  Gazebo simulation clock bridged to ROS.
+
+/perro/hardware_ticks
+  Current hardware-equivalent tick targets, UInt16MultiArray ordered by servo ID.
+  This is a monitor/output topic, not a hardware transport.
+
+/perro/hardware_tick_status
+  String status; the current valid sequence reports valid home/gait frames.
+
+Useful checks:
+
+  ros2 topic echo /perro/hardware_ticks
+  ros2 topic echo /perro/hardware_tick_status
+  ros2 topic echo /joint_states
+  ros2 control list_controllers
+
+Build and tests
+---------------
+Last verified:
+  colcon build --packages-select perro
+  colcon test --packages-select perro
+  colcon test-result --verbose
+
+Result: 12 tests, 0 failures, 1 skipped.
+
+Hardware keyboard teleop (2026-10-29)
+- hardware_test/teleop_hw.py: standalone (no ROS) keyboard teleop for the real robot, imports helpers from perro_hw.
+- Keys as teleop_twist_keyboard: i forward, ',' backward, J/L sideways, j/l turn, k/space stop, 1/2/3 slow/normal/fast, q neutral+quit.
+- Eases to neutral at start; each change eases (>= 0.5 s, <= 400 ticks/s) to the new motion's row 1 or neutral, then sends the file packets as-is, cycle_period/49 apart. Default speed slow (2.0 s).
+- Per-cycle health check of one servo (temperature/voltage), stops in neutral if bad.
+
+Pose actions (2026-10-30)
+- src/perro/perro/pose_actions.py (`ros2 run perro make_actions [ACTION...]`, run from ~/perro): keyframes (body shift/roll/nose-up, foot targets) -> IK on the URDF every 20 ms -> config/action_<name>.txt in front.txt tick format. Every action starts and ends at neutral. Reports IK error, centre-of-mass margin over the contacts (feet + base/shin meshes), peak ticks/s.
+- Actions: stand (+2.5 cm), sit (nose-up 30, rear on floor), tilt_left / tilt_right (15 deg roll), bow (nose down 20), shake (lean back-left, front-right paw shakes 3x), beg (rear feet step 14 cm forward, sit, tip back, both paws up in front of chest 3 s, back to neutral).
+- src/perro/perro/action_player.py: `ros2 run perro action_player --ros-args -p action:=sit [-p speed:=1.0] [-p repeat:=1]`; holds neutral 2 s, plays the file, prints body nose-up/roll/height and saves gait_plots/<time>_<action>/body.png.
+- kinematics.py gained link_frame() and centre_of_mass().
+- Sim results: stand 12.4->14.9 cm, tilts +-15 deg, bow 20 deg, sit 29 deg, shake ok, beg holds paws up at ~36-43 deg nose-up, all end within 2.3 cm of start. Overhead paws in beg tipped the robot backwards; rising from the sit needs the chest lowered first.
+- Hardware: files play with perro_hw.py --sequence src/perro/config/action_<name>.txt run --cycle-period <rows*0.02> --cycles 1 (not yet tested on the robot). beg peaks at 950 ticks/s, shake at 900.
+
+Jump action (2026-10-30)
+- action_jump.txt: crouch to -6 cm, push to -1 cm at full servo speed
+  (keyframe seconds=None -> busiest joint at MAX_SPEED_TICKS_PER_SECOND=1100,
+  timed by _max_speed_alphas), pull legs to -3.5 cm, land crouched, neutral.
+- Sim result: no flight. Body peaks at the commanded height (11.4 cm) and
+  stops with the joints. At 1100 ticks/s the body rises at most ~40 cm/s (legs
+  bent), ~13 cm/s near straight legs; legs are 72% of the 1.04 kg mass, so a
+  real hop needs much faster servos. It plays as a crouch-and-spring.
+
+Forward jump and pee (2026-10-30)
+- action_jump_forward.txt: crouch rear-low (x-2, z-4, nose-up 6), push at full
+  servo speed to x+3, z-1, nose-down 6 (rear legs have the longer stroke), swing
+  all feet 4 cm forward "in the air", land crouched, end at neutral angles.
+  Sim: body lunges 3 cm forward and pitches -6 deg, but there is no flight, so
+  the forward swing drags it back; net travel 0.3 cm.
+- action_pee.txt: lean x+4, y+3.5, z-1.5, roll -5 onto FL/FR/RL, lift RR to
+  body (-13, -16, -5) cm, hold 5 s (PEE_SECONDS), back to neutral. Support
+  margin 4.2 cm; sim stable, 0.2 cm drift.
+
+Sleep action (2026-10-30)
+- action_sleep.txt (28.9 s): crouch to -4.5 cm, step each foot out 5 cm
+  (front forward, rear back; order FL RR FR RL) leaning 1 cm fore/aft and
+  3.5 cm sideways away from the lifted foot, lower straight down until the
+  shins rest on the floor (body ~8 cm lower, "sploot"), hold 5 s
+  (SLEEP_SECONDS), rise, step back in (RL FR RR FL), neutral.
+- Feet are stepped, not slid: sliding them back in under load stalled the
+  joints in sim (ended 1.5 cm low). Step-out 6.5 cm made a rear leg flip IK
+  branch (250-tick jump); 5 cm is clean. Sim: 4.3 cm body height lying,
+  returns to 12.4 cm, 0.4 cm drift.
+
+Sit redone (2026-10-30)
+- sit is now a reverse bow: all feet planted, SIT = x+3, z-3, nose-up 45 deg
+  (bow is nose-down 20). Steeper poses push the rear legs into the floor;
+  at 45 deg the rear end is 0.4 cm above it. Sim: holds 43 deg, 0.1 cm drift.
+- The old seated sit (_seated, butt on the floor at 30 deg) is gone from the
+  action list; _seated is still used by beg and sleep.
+
+Shake off water (2026-10-30)
+- action_shake_off.txt (3.8 s): feet planted, body dips 1 cm then swings
+  side to side 12 times, 0.16 s per swing: roll +-11 deg, yaw +-5, sway
+  +-1 cm, ramping 0.4/0.7/1.0 ... 0.7/0.4. Peak 1100 ticks/s (14 deg roll
+  needed 1350, too fast for AX-12A). Sim: roll -11..11, 0.4 cm drift.
+
+Dig (2026-10-30)
+- action_dig.txt (20.8 s): bow (x-3, z-1.5, nose-down 12), lean 2.5 cm and
+  4 deg roll away from the paw, 3 scrape strokes (reach 2 cm forward at 2.5 cm
+  up, drop to 0.8 cm, drag to 5 cm back, lift; 0.9 s per stroke), paw down,
+  other side; 2 rounds. Scrape height 0.8 cm keeps the paw out of the support
+  count. Reach 5 cm hit the FL hip-pitch limit (IK branch jump). Peak 1050
+  ticks/s, margin 2.9 cm. Sim: steady, 0.5 cm drift.
+
+Pee: sand kicks added (2026-10-30)
+- After lowering RR, pee now covers up: 2 rounds of RL then RR, each leaning
+  x+3, y 3 cm and 4 deg roll away from the leg, 2 back-scrapes from 5 cm
+  forward to 2 cm back (body is 3 cm forward) at 1.5x dig pace (rear knees
+  turn faster per cm). action_pee.txt now 27.1 s, peak 1150 ticks/s, margin
+  3.3 cm. Sim: stable, 1.1 cm forward creep from the kicks.
+- Scrape stroke shared by dig and pee: _scrapes(leg, lean, reach, pull,
+  strokes, pace), SCRAPE_LIFT 2.5 / SCRAPE_HEIGHT 0.8 cm (dig file unchanged).
+
+Jump push snapped (2026-10-30)
+- New keyframe type seconds=0 ("snap"): target sent in one row, then held
+  for distance / SNAP_TICKS_PER_SECOND (1000). The servo sees the whole move
+  as error -> full speed and full torque (AX-12A torque grows with error; a
+  ramped goal it keeps up with pushes weakly). perro_hw sets moving speed 0
+  (unlimited). Snap rows are left out of the peak-speed check.
+- jump now snaps the push (-6 -> -1 cm) and the tuck (-> -3.5). Sim: body up
+  speed 43 cm/s (was ~31 with the 1100 ticks/s ramp), peak 11.59 cm vs 11.4
+  commanded: ~2 mm of flight. Pushing to +1 / +2.5 was worse (loaded legs
+  had not reached the target when the tuck snapped). jump_forward unchanged.
+
+Beg rebalanced (2026-10-31)
+- Real robot fell forward when the paws came up. Cause: seated poses were
+  pressed 2 cm into the floor, so the robot pivoted forward over the rear feet
+  and settled ~12 deg flatter than commanded (36 deg), leaving the centre of
+  mass only 1.1 cm behind the rear feet. Balance is now judged at that
+  settled pose (sim matched the prediction exactly: 36.2 / 41.8 / 47.9 deg).
+- Now: UPRIGHT_NOSE_UP 50, PAWS tucked to body (12, +-9.7, -9) (was 17),
+  BEG_PRESS 1.0, FEET_DOWN_PRESS 2.0 for lowering the chest (a light press
+  there flipped it over backwards in sim), paw swing 1.6 s and lift 1.0 s
+  (were 0.7). Settles at 47.9 deg, centre of mass 3.0 cm behind the rear feet
+  and 5.2 cm in front of the rear contact.
+- REAR_STEP stays 14: 16 would add room but the RL step loses all margin and
+  a bigger lean is out of reach. The two rear steps and the tuck (first 317 rows) are
+  byte-identical to the previous file. action_beg.txt: 1766 rows, 35.32 s.
+  Sim: holds 47.9 deg steady, returns to 12.4 cm, 1.9 cm drift.

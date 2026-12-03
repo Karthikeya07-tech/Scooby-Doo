@@ -1,0 +1,31 @@
+controller_manager:
+  ros__parameters:
+    update_rate: 100
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+    forward_position_controller:
+      type: forward_command_controller/ForwardCommandController
+
+forward_position_controller:
+  ros__parameters:
+    joints:
+      - FL_hip_roll
+      - FL_hip_pitch
+      - FL_knee
+      - FR_hip_roll
+      - FR_hip_pitch
+      - FR_knee
+      - RR_hip_roll
+      - RR_hip_pitch
+      - RR_knee
+      - RL_hip_roll
+      - RL_hip_pitch
+      - RL_knee
+    interface_name: position
+
+# gz_ros2_control turns position commands into joint velocity as
+# gain * error * update_rate. The default gain of 0.1 lags by ~0.1 s, which
+# flattens fast gaits; 1.0 tracks within the URDF velocity limits.
+gz_ros_control:
+  ros__parameters:
+    position_proportional_gain: 1.0

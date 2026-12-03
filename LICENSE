@@ -1,0 +1,11 @@
+Copyright (c) 2026. All rights reserved.
+
+This package is provided for educational and research use by the receiving
+institution. It may be copied and used on lab machines for teaching and
+student projects.
+
+Do not publish the repository, redistribute it outside the institution, or
+use it commercially without written permission from the copyright holder.
+
+If this text does not match your intended terms, replace this file before
+you send the package, and keep `src/perro/package.xml` in sync.

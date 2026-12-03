@@ -1,0 +1,13 @@
+# Robot-side Python (no ROS required).
+# Simulation uses ROS 2 Jazzy packages instead; see README.md.
+PyYAML
+pyserial
+dynamixel-sdk
+numpy
+scipy
+matplotlib
+# Optional, for mujoco_sim/ and video export.
+mujoco
+pillow
+imageio
+imageio-ffmpeg

@@ -1,0 +1,314 @@
+PERRO ROBOT DOG - FIRMWARE GUIDE FOR AN ESP32-P4 CONTROLLER
+=============================================================
+
+This file has everything needed to write firmware that plays Perro's walks
+and actions on the real robot. It comes with the motion files listed in
+section 3. The firmware's job is simple: send the rows of a motion file to
+the servo bus at the right rate. All the motion design is already done
+inside the files.
+
+
+1. HARDWARE
+-----------
+
+Servos:     12 x Dynamixel AX-12A, IDs 1 to 12, on one daisy-chained bus.
+Protocol:   Dynamixel Protocol 1.0.
+Bus:        half-duplex TTL serial, one data wire shared for transmit and
+            receive, 8 data bits, no parity, 1 stop bit.
+Baud rate:  57142 (servo baud register value 34: 2000000 / (34 + 1)).
+            57600 is within 0.8% and also works.
+Power:      AX-12A runs on 9 to 12 V. Stop if any servo reports below 9.0 V.
+Signal:     the AX-12A data line is 5 V TTL and the ESP32-P4 is 3.3 V, so a
+            half-duplex buffer/level shifter is needed (for example a
+            74HC126 + 74HC04, or a 74LS241, with a direction pin from the
+            ESP). Switch to transmit before sending and back to receive
+            right after the last byte has left the UART (wait for the UART
+            "TX done" state, not just "FIFO empty"). The ESP32 UART's
+            RS485 half-duplex mode with RTS as the direction pin does
+            this switching automatically.
+
+Joint order (this order is used everywhere: in the files, in the packets
+and in this guide):
+
+  index  servo ID  joint          neutral tick
+  0      1         FL_hip_roll    512
+  1      2         FL_hip_pitch   359
+  2      3         FL_knee        512
+  3      4         FR_hip_roll    512
+  4      5         FR_hip_pitch   665
+  5      6         FR_knee        512
+  6      7         RR_hip_roll    512
+  7      8         RR_hip_pitch   359
+  8      9         RR_knee        512
+  9      10        RL_hip_roll    512
+  10     11        RL_hip_pitch   665
+  11     12        RL_knee        512
+
+  FL = front left, FR = front right, RR = rear right, RL = rear left.
+
+NEUTRAL POSE (standing, the start and end of everything):
+  512, 359, 512, 512, 665, 512, 512, 359, 512, 512, 665, 512
+
+Ticks: 0 to 1023 cover 300 degrees (0.29 deg per tick, 512 = centre).
+AX-12A top speed is about 1200 ticks per second (59 rpm at 12 V, no load).
+
+
+2. MOTION FILE FORMAT
+---------------------
+
+Each file is plain text. One line = one row = one complete pose of all 12
+servos. Each line is 61 comma-separated integers (0 to 255), for example
+the first line of action_jump.txt:
+
+  0,0,2,254,0,0,0,0,51,0,0,46,0,0,0,0,6,255,255,254,40,131,30,2,1,0,2,2,103,1,3,0,2,4,0,2,5,153,2,6,0,2,7,0,2,8,103,1,9,0,2,10,0,2,11,153,2,12,0,2,210
+
+Values 1-17 (the "wrapper"):
+  Always exactly 0,0,2,254,0,0,0,0,51,0,0,46,0,0,0,0,6
+  Left over from the tool that first recorded the files. Check that it
+  matches, then IGNORE it. Never send it to the servos.
+
+Values 18-61 (44 values): a complete, ready-to-send Dynamixel SYNC WRITE
+packet that sets the goal position of all 12 servos. Send these 44 bytes to
+the bus exactly as they are.
+
+  byte(s)   value          meaning
+  0-1       255, 255       packet start (0xFF 0xFF)
+  2         254            ID 0xFE = broadcast (all servos)
+  3         40             length = number of bytes after this one
+  4         131            instruction 0x83 = SYNC WRITE
+  5         30             start address 30 = Goal Position (L)
+  6         2              2 data bytes per servo
+  7-42      12 groups of 3: servo ID, tick low byte, tick high byte
+            (servo IDs 1, 2, ... 12 in order)
+  43        checksum       255 - (sum of bytes 2..42 AND 255)
+
+  tick = low + 256 * high. In the example: servo 2 = 103 + 256*1 = 359.
+
+The servos do not reply to a SYNC WRITE (broadcast), so the firmware sends
+and moves on.
+
+When loading a file, the firmware should check each line: 61 values, the
+wrapper as above, bytes 0-6 = 255,255,254,40,131,30,2, a correct checksum,
+servo IDs 1-12 in order, every tick 0-1023. Reject the file otherwise.
+
+Storage: keep each row either as the 44 packet bytes (simplest, send as
+is) or as 12 ticks (24 bytes) and rebuild the packet. All files together
+are 7948 rows: about 350 KB as packets, or about 191 KB as ticks. They fit
+in flash (embedded arrays or LittleFS) or on an SD card. Also decode the 12
+ticks of each row: the firmware needs to know the pose it last sent (see
+sections 4 and 5).
+
+
+3. THE FILES AND THEIR TIMING
+-----------------------------
+
+There are two kinds of motion file.
+
+WALKS loop forever until told to stop. Each has 49 rows = one stride. The
+"cycle period" is the time for one stride; rows are evenly spaced, so
+
+    row interval = cycle period / 49
+
+  command      file                    rows   cycle period   row interval
+  forward      front_corrected.txt     49     1.0 s          20.4 ms
+  backward     back_corrected.txt      49     1.0 s          20.4 ms
+  left         l_left_corrected.txt    49     2.0 s          40.8 ms
+  right        l_right_corrected.txt   49     2.0 s          40.8 ms
+  turn_left    t_left_corrected.txt    49     2.0 s          40.8 ms
+  turn_right   t_right_corrected.txt   49     2.0 s          40.8 ms
+
+  "left"/"right" walk sideways; "turn_left"/"turn_right" turn on the spot.
+  The cycle period may be offered as a speed setting (slow 2.0 s, normal
+  1.0 s, fast 0.6 s were used in testing). Below about 1.9 s the servos
+  cannot reach every row exactly and round off the biggest steps; forward
+  and backward have been tested and work well at 1.0 s.
+
+ACTIONS play once, from the first row to the last. Every action was built
+for ONE ROW EVERY 20 MS, so
+
+    row interval = 20 ms (always)     total time = rows x 20 ms
+
+  Every action's first and last rows are the neutral pose.
+
+  command        file                     rows   total time
+  stand          action_stand.txt          201    4.02 s
+  sit            action_sit.txt            351    7.02 s
+  tilt_left      action_tilt_left.txt      201    4.02 s
+  tilt_right     action_tilt_right.txt     201    4.02 s
+  bow            action_bow.txt            221    4.42 s
+  shake          action_shake.txt          354    7.08 s   (shake hands)
+  beg            action_beg.txt           1766   35.32 s
+  jump           action_jump.txt           165    3.30 s
+  jump_forward   action_jump_forward.txt   161    3.22 s
+  pee            action_pee.txt           1354   27.08 s
+  sleep          action_sleep.txt         1446   28.92 s
+  shake_off      action_shake_off.txt      190    3.80 s   (shake off water)
+  dig            action_dig.txt           1043   20.86 s
+
+  Do NOT change the 20 ms interval, and do not skip or merge rows. Some
+  actions jump to a new pose in a single row on purpose (the jump push:
+  the servo gets the whole move at once so it drives at full speed and
+  full torque) and then hold it for exactly the right number of rows.
+
+If an action file is ever regenerated, its row count can change; always
+take the row count from the file itself, never hard-code it.
+
+Bus time check: one 44-byte packet at 57142 baud takes 7.7 ms, so a row
+fits easily in 20 ms with room for an occasional status read.
+
+
+4. SERVO SETUP AT POWER-ON
+--------------------------
+
+Do these in order. If any step fails, do not enable torque; report which
+servo failed.
+
+ 1. For each ID 1-12: PING. It must answer.
+ 2. For each ID: READ the model number (address 0, 2 bytes). It must be 12
+    (AX-12A).
+ 3. For each ID: READ present voltage (address 42, 1 byte, value / 10 =
+    volts; must be at least 9.0) and present temperature (address 43,
+    1 byte, degrees C; must be 65 or below). Also look at the error byte in
+    every status packet (see section 6); it must be 0.
+ 4. For each ID: READ present position (address 36, 2 bytes). This is
+    where each servo is now.
+ 5. For each ID: WRITE moving speed (address 32, 2 bytes) = 0. This means
+    "no speed limit": the servo moves as fast as it can to each new goal.
+    The files control the speed by how far apart their rows are.
+ 6. For each ID: WRITE torque enable (address 24, 1 byte) = 1, then read
+    it back to confirm it is 1.
+ 7. Ease slowly from the present positions to the neutral pose (section 5)
+    at 100 ticks per second (at least 1 s).
+ 8. Hold neutral for 2 s. The robot is now ready for commands.
+
+Torque off (to let the robot go limp): WRITE address 24 = 0 to every servo.
+Support the robot first; it will collapse.
+
+
+5. PLAYBACK RULES
+-----------------
+
+EASING (moving smoothly between two poses that are far apart):
+  Send SYNC WRITE goal-position packets at 50 Hz (every 20 ms). Each packet
+  holds the pose a fraction alpha of the way from the start pose to the end
+  pose, for each servo:  tick = round(start + alpha * (end - start)),
+  with alpha going from 1/N up to 1 over N steps.
+  Duration = biggest single-servo distance (ticks) / ease speed.
+    - power-on ease to neutral: 100 ticks/s, at least 1.0 s
+    - switching between motions: 400 ticks/s, at least 0.5 s
+  Build these packets in the same format as section 2 (same 7 header
+  bytes, 12 x [ID, low, high], checksum).
+
+STARTING A MOTION:
+  Ease from the pose last sent to the motion's FIRST row. Then send row 2,
+  row 3, ... at the row interval from section 3.
+
+KEEPING TIME:
+  Schedule every row from the motion's start time:
+      send row k at  start_time + k * row_interval
+  Do not use "wait 20 ms after sending" (errors add up and the motion
+  slows down). Use a hardware timer or esp_timer and a high-priority task
+  for the bus; Wi-Fi, Bluetooth and the command parser must not delay it.
+
+WALKS:
+  After the last row, carry on with row 1 again (the files loop
+  seamlessly). Keep going until a new command arrives.
+
+ACTIONS:
+  Play every row once. Afterwards keep holding the last row (the neutral
+  pose). Ignore new motion commands until the action has finished (stop is
+  the exception, see below).
+
+CHANGING COMMAND:
+  From a walk to another walk, from a walk to an action, or to stop: ease
+  from the pose last sent to the first row of the new motion (or to neutral
+  for stop), then start it.
+
+STOP:
+  Ease from the pose last sent to neutral (400 ticks/s, at least 0.5 s)
+  and hold it.
+
+EMERGENCY STOP:
+  Stop sending rows at once. The servos hold their last goal. (Torque off
+  only if the robot is supported.)
+
+SAFETY WHILE MOVING:
+  Once per walking cycle (or about once a second during an action), READ
+  the voltage and temperature of ONE servo, taking the next ID each time
+  (1, 2, ... 12, 1, ...). Fit the read between two rows. If the voltage is
+  below 9.0 V or the temperature above 65 C, stop (ease to neutral) and
+  report it. A reply with a non-zero error byte should also stop the robot.
+
+
+6. PROTOCOL 1.0 PACKETS (for setup and health checks)
+-----------------------------------------------------
+
+Instruction packet:
+  0xFF 0xFF ID LENGTH INSTRUCTION PARAM... CHECKSUM
+  LENGTH = number of parameters + 2
+  CHECKSUM = 255 - ((ID + LENGTH + INSTRUCTION + all params) AND 255)
+
+Instructions used:
+  0x01 PING        no parameters
+  0x02 READ        params: start address, number of bytes
+  0x03 WRITE       params: start address, data bytes (low byte first)
+  0x83 SYNC WRITE  broadcast ID 0xFE; used for goal positions (section 2)
+
+Examples (servo ID 1):
+  ping:                     FF FF 01 02 01 FB
+  read present position:    FF FF 01 04 02 24 02 D2
+  write moving speed = 0:   FF FF 01 05 03 20 00 00 D6
+  torque on:                FF FF 01 04 03 18 01 DE
+
+Status packet (the servo's reply to PING, READ and WRITE):
+  0xFF 0xFF ID LENGTH ERROR PARAM... CHECKSUM
+  ERROR bits (any bit set = a problem):
+    bit 0 input voltage   bit 1 angle limit   bit 2 overheating
+    bit 3 range           bit 4 checksum      bit 5 overload
+    bit 6 instruction
+  If a servo's status return level (address 16) is below 2, it does not
+  reply to WRITE. Read address 16 once at start-up (default is 2) and only
+  wait for a WRITE reply if it is 2. Allow a reply timeout of a few ms; the
+  servo waits its return delay time (default 0.5 ms) before answering.
+
+Control table addresses used:
+  0   model number         2 bytes, read   (12 = AX-12A)
+  16  status return level  1 byte
+  24  torque enable        1 byte          (1 = on, 0 = off)
+  30  goal position        2 bytes         (0-1023)
+  32  moving speed         2 bytes         (0 = no limit)
+  36  present position     2 bytes, read
+  42  present voltage      1 byte, read    (value / 10 = volts)
+  43  present temperature  1 byte, read    (degrees C)
+
+
+7. SUGGESTED COMMAND INTERFACE
+------------------------------
+
+How commands arrive (serial, Wi-Fi, Bluetooth, buttons) is up to the
+firmware. A simple text protocol could be:
+
+  forward | backward | left | right | turn_left | turn_right
+        start or switch to that walk (loops until the next command)
+  stand | sit | tilt_left | tilt_right | bow | shake | beg | jump |
+  jump_forward | pee | sleep | shake_off | dig
+        play that action once, then hold neutral
+  stop          ease to neutral and hold
+  speed <s>     walk cycle period in seconds (for example 1.0 or 2.0)
+  torque off    let the robot go limp (support it first)
+  status        report the current motion and each servo's voltage and
+                temperature
+
+Reply with what the robot is doing (for example "playing sit, 7.02 s") so
+the controller knows when an action has finished.
+
+
+8. TESTING ORDER
+----------------
+
+ 1. Robot on a stand, legs free. Power-on setup and the ease to neutral.
+ 2. Walk "forward" at 2.0 s per cycle, then 1.0 s.
+ 3. The short actions: stand, tilt_left, tilt_right, bow, sit.
+ 4. The rest on the floor, with a hand ready to catch it: shake, dig,
+    shake_off, pee, sleep, beg, then jump and jump_forward last (they hit
+    the servos hardest).
